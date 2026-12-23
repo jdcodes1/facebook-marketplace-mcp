@@ -21,7 +21,7 @@ import {
 } from "./tools/monitor.js";
 
 const client = new FacebookClient({
-  maxRequestsPerMinute: 3,
+  maxRequestsPerMinute: Number(process.env.FACEBOOK_MAX_RPM ?? 3),
   chromeProfile: process.env.CHROME_PROFILE ?? "Default",
 });
 

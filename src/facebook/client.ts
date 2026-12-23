@@ -2,6 +2,7 @@ import type {
   FacebookSession,
   SearchParams,
   SearchResult,
+  MarketplaceListing,
   MarketplaceListingDetail,
 } from "./types.js";
 import {
@@ -16,7 +17,11 @@ import {
   buildSearchVariables,
   buildLocationSearchVariables,
 } from "./queries.js";
-import { parseSearchResponse, parseListingDetailFromPage } from "./parser.js";
+import {
+  parseSearchResponse,
+  parseListingDetailFromPage,
+  parseListingDetailFromHtml,
+} from "./parser.js";
 import { RateLimiter } from "../utils/rate-limit.js";
 
 const GRAPHQL_URL = "https://www.facebook.com/api/graphql/";
@@ -211,7 +216,31 @@ export class FacebookClient {
   async searchListings(params: SearchParams): Promise<SearchResult> {
     const variables = buildSearchVariables(params);
     const data = await this.graphqlRequest(MARKETPLACE_SEARCH_DOC_ID, variables);
-    return parseSearchResponse(data);
+    const result = parseSearchResponse(data);
+
+    // The GraphQL search now returns only listing ids, so fill in the details
+    // from each item page (rate-limited; capped at the requested limit).
+    const wanted = result.listings.slice(0, Math.max(1, params.limit));
+    const listings: MarketplaceListing[] = [];
+    for (const stub of wanted) {
+      try {
+        const detail = await this.getListingDetail(stub.id);
+        listings.push({
+          ...stub,
+          ...(detail.title ? { title: detail.title } : {}),
+          ...(detail.price && detail.price !== "N/A" ? { price: detail.price } : {}),
+          ...(detail.location && detail.location !== "Unknown" ? { location: detail.location } : {}),
+          ...(detail.imageUrl ? { imageUrl: detail.imageUrl } : {}),
+          ...(detail.sellerName ? { sellerName: detail.sellerName } : {}),
+          ...(detail.postedDate ? { postedDate: detail.postedDate } : {}),
+          isPending: detail.isPending ?? stub.isPending,
+        });
+      } catch {
+        listings.push(stub);
+      }
+    }
+
+    return { listings, hasNextPage: result.hasNextPage, endCursor: result.endCursor };
   }
 
   async getListingDetail(listingId: string): Promise<MarketplaceListingDetail> {
@@ -244,7 +273,10 @@ export class FacebookClient {
     }
 
     const html = await res.text();
-    return parseListingDetailFromPage(html, listingId);
+    return (
+      parseListingDetailFromHtml(html, listingId) ??
+      parseListingDetailFromPage(html, listingId)
+    );
   }
 
   async searchLocation(
